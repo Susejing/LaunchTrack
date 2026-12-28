@@ -1,0 +1,184 @@
+{
+  "id": "launchtrack",
+  "name": "LaunchTrack · Steam, Epic y GOG",
+  "version": "0.1.0",
+  "apiVersion": 14,
+  "entry": "plugin.js",
+  "color": "#10B981",
+  "description": "Tus tiendas de PC en Kino: conecta Steam (QR), Epic Games (código) y GOG (enlace de Galaxy), mira tu biblioteca de las tres y sigue ofertas, los gratis de Epic, más vendidos y novedades. Solo catálogo: no reproduce; cada ficha abre el enlace de su tienda.",
+  "catalogOnly": true,
+  "hosts": [
+    "store.steampowered.com",
+    "api.steampowered.com",
+    "steamcommunity.com",
+    "cdn.cloudflare.steamstatic.com",
+    "shared.akamai.steamstatic.com",
+    "store.akamai.steamstatic.com",
+    "media.steampowered.com",
+    "api.epicgames.dev",
+    "store.epicgames.com",
+    "store-site-backend-static.ak.epicgames.com",
+    "cdn1.epicgames.com",
+    "auth.gog.com",
+    "embed.gog.com",
+    "www.gog.com",
+    "images.gog.com",
+    "www.epicgames.com"
+  ],
+  "capabilities": [
+    "home",
+    "browse",
+    "search",
+    "screen",
+    "schedule"
+  ],
+  "categories": [
+    {
+      "id": "steam-ofertas",
+      "title": "Ofertas de Steam",
+      "ref": "steam:ofertas"
+    },
+    {
+      "id": "steam-top",
+      "title": "Más vendidos en Steam",
+      "ref": "steam:top"
+    },
+    {
+      "id": "epic-gratis",
+      "title": "Gratis en Epic",
+      "ref": "epic:gratis"
+    },
+    {
+      "id": "gog-populares",
+      "title": "Popular en GOG",
+      "ref": "gog:populares"
+    }
+  ],
+  "screen": {
+    "label": "LaunchTrack",
+    "icon": "bolt",
+    "menuOpens": "screen"
+  },
+  "jobs": [
+    {
+      "id": "catalogo",
+      "label": {
+        "es": "Actualizar catálogos y bibliotecas",
+        "en": "Refresh catalogs and libraries"
+      },
+      "everyMin": 120,
+      "everyOptions": [
+        60,
+        120,
+        240,
+        360,
+        720,
+        1440
+      ],
+      "runOn": "any"
+    }
+  ],
+  "theme": {
+    "accent": "#10B981",
+    "onAccent": "#04140C",
+    "background": "#071009",
+    "surface": "#0E1A12",
+    "highlight": "#E9FFF4"
+  },
+  "settings": [
+    {
+      "key": "ses",
+      "type": "section",
+      "label": "Tus cuentas"
+    },
+    {
+      "key": "steamEstado",
+      "type": "status",
+      "label": "Steam"
+    },
+    {
+      "key": "epicEstado",
+      "type": "status",
+      "label": "Epic Games"
+    },
+    {
+      "key": "gogEstado",
+      "type": "status",
+      "label": "GOG"
+    },
+    {
+      "key": "steamAccion",
+      "type": "action",
+      "label": "Conectar Steam (QR)"
+    },
+    {
+      "key": "epicAccion",
+      "type": "action",
+      "label": "Conectar Epic (código)"
+    },
+    {
+      "key": "gogAccion",
+      "type": "action",
+      "label": "GOG: cómo empezar"
+    },
+    {
+      "key": "gogCodigo",
+      "type": "password",
+      "label": "Enlace final de GOG",
+      "hint": "El enlace que empieza por embed.gog.com/on_login_success"
+    },
+    {
+      "key": "gogCanjear",
+      "type": "action",
+      "label": "Canjear enlace GOG"
+    },
+    {
+      "key": "gratisEpic",
+      "type": "toggle",
+      "label": "Gratis de Epic en el Inicio",
+      "default": true
+    },
+    {
+      "key": "region",
+      "type": "select",
+      "label": "Tienda y moneda",
+      "default": "auto",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Automático (idioma de Kino)"
+        },
+        {
+          "value": "CO",
+          "label": "Colombia"
+        },
+        {
+          "value": "MX",
+          "label": "México"
+        },
+        {
+          "value": "AR",
+          "label": "Argentina"
+        },
+        {
+          "value": "US",
+          "label": "Estados Unidos"
+        },
+        {
+          "value": "ES",
+          "label": "España"
+        }
+      ]
+    },
+    {
+      "key": "ayuda",
+      "type": "help",
+      "title": "Cómo funciona",
+      "body": "Conecta cada tienda desde la pantalla de LaunchTrack o desde estos botones. Steam se conecta escaneando un QR con la app del celular; Epic te da un código para epicgames.com/activate; GOG te da un enlace para pegar aquí. El trabajo de fondo y el botón Actualizar mantienen el Inicio al día."
+    }
+  ],
+  "signature": {
+    "authorKey": "be399eb52081ebfee672d8dc768ee2ddb3c141a0fd55f8238c8c2290add57e7a",
+    "value": "a8dff55a83c9575254c697f8abe8cc4dd78a8db3d181efa7c1913cb3a32094545775bbf653f57a7344e9466b0fa3c1ba0271dba5fc1be61eb598b44a89607b09"
+  }
+}
