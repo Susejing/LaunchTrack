@@ -1,7 +1,7 @@
 {
   "id": "launchtrack",
   "name": "LaunchTrack · Steam, Epic y GOG",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 14,
   "entry": "plugin.js",
   "color": "#10B981",
@@ -23,7 +23,8 @@
     "embed.gog.com",
     "www.gog.com",
     "images.gog.com",
-    "www.epicgames.com"
+    "www.epicgames.com",
+    "login.gog.com"
   ],
   "capabilities": [
     "home",
@@ -160,6 +161,6 @@
   ],
   "signature": {
     "authorKey": "be399eb52081ebfee672d8dc768ee2ddb3c141a0fd55f8238c8c2290add57e7a",
-    "value": "a8dff55a83c9575254c697f8abe8cc4dd78a8db3d181efa7c1913cb3a32094545775bbf653f57a7344e9466b0fa3c1ba0271dba5fc1be61eb598b44a89607b09"
+    "value": "0804875025207d051cfae8a8699a61ee995badcb7d40285922572aee695ade36946284c60d7ac144385d111a5d549f3b1b952fc90631fef65ee8df77a0940409"
   }
 }

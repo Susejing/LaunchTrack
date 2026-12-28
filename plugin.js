@@ -1,20 +1,23 @@
 // LAUNCHTRACK — Steam · Epic Games · GOG dentro de Kino · por Susejing
-// v0.1.0 «LA FUNDACIÓN» · GPL-3.0 © 2026 Susejing
+// v0.1.1 «LAS TRES PUERTAS» · GPL-3.0 © 2026 Susejing
 //
-// Tres tiendas, un solo lugar: conecta tus cuentas de Steam (QR), Epic Games
-// (código de dispositivo) y GOG (enlace de Galaxy), mira tu biblioteca de
-// cada una y sigue los catálogos de las tiendas (ofertas, gratis de Epic,
-// más vendidos, novedades y próximo GOG) al estilo de la app de Steam de
-// Android. Solo catálogo: no reproduce nada (catalogOnly); cada tarjeta
-// abre la ficha propia de LaunchTrack con el enlace de su tienda.
+// Tres tiendas, un solo lugar: conecta tus cuentas de Steam (QR o usuario y
+// contraseña), Epic Games (código de dispositivo) y GOG (navegador o usuario
+// y contraseña), mira tu biblioteca de cada una y sigue los catálogos de las
+// tiendas (ofertas, gratis de Epic, más vendidos, novedades y próximo GOG)
+// al estilo de la app de Steam de Android. Solo catálogo: no reproduce nada
+// (catalogOnly); cada tarjeta abre la ficha propia de LaunchTrack con el
+// enlace de su tienda.
+//
+// La pantalla Conectar tiene una pestaña por fuente: cada tienda guarda su
+// propio inicio de sesión y sus flujos pendientes, bien separados.
 //
 // El Inicio NUNCA espera la red: se alimenta de la despensa (kino.storage)
 // que dejan el botón «Actualizar» de la pantalla y el trabajo de fondo.
 // La pantalla Conectar sí habla con las tiendas, con correa de tiempo.
-
 // ── Constantes ────────────────────────────────────────────────────────────────
 var LT_ID = 'launchtrack';
-var LT_VERSION = '0.1.0';
+var LT_VERSION = '0.1.1';
 
 // Clientes públicos de las tiendas (constantes públicas de sus propios SDK).
 // Epic: cliente público del intercambio de dispositivo (api.epicgames.dev).
@@ -28,6 +31,8 @@ var LT_GOG_REDIRECT = 'https://embed.gog.com/on_login_success?';
 var LT_K_SES = 'lt:ses:';        // + steam|epic|gog → { a, r, s, n, t }
 var LT_K_STEAM_QR = 'lt:steam:qr';  // flujo QR de Steam pendiente (15 min)
 var LT_K_EPIC_QR = 'lt:epic:qr';    // flujo de dispositivo Epic pendiente (15 min)
+var LT_K_STEAM_GUARD = 'lt:steam:guard'; // código de Steam Guard pendiente (15 min)
+var LT_K_GOG_LOGIN = 'lt:gog:login';     // segundo paso de GOG pendiente (15 min)
 var LT_K_RAILS = 'lt:v1:rails';  // catálogos de tiendas (2 h)
 var LT_K_LIB = 'lt:v1:lib';      // bibliotecas (6 h)
 var LT_K_DIAG = 'lt:v1:diag';    // diagnóstico ligero
@@ -254,6 +259,204 @@ async function ltGogCanjear(enlace) {
   } catch (e) { }
   ltGuarda(LT_K_SES + 'gog', ses);
   return ses;
+}
+
+// ── Entrada con usuario y contraseña: utilidades de bytes ─────────────────────
+function ltUtf8(s) {
+  var out = [];
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c < 128) out.push(c);
+    else if (c < 2048) out.push(192 | (c >> 6), 128 | (c & 63));
+    else if (c >= 55296 && c <= 56319 && i + 1 < s.length) {
+      var c2 = s.charCodeAt(++i);
+      var p = 65536 + ((c & 1023) << 10) + (c2 & 1023);
+      out.push(240 | (p >> 18), 128 | ((p >> 12) & 63), 128 | ((p >> 6) & 63), 128 | (p & 63));
+    } else out.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63));
+  }
+  return out;
+}
+function ltBase64(bytes) {
+  var A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  var out = '';
+  for (var i = 0; i < bytes.length; i += 3) {
+    var b0 = bytes[i];
+    var b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    var b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += A[b0 >> 2] + A[((b0 & 3) << 4) | (b1 >> 4)];
+    out += i + 1 < bytes.length ? A[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+    out += i + 2 < bytes.length ? A[b2 & 63] : '=';
+  }
+  return out;
+}
+function ltModPow(base, exp, mod) {
+  var r = BigInt(1), b = base % mod;
+  while (exp > BigInt(0)) {
+    if (exp % BigInt(2) === BigInt(1)) r = (r * b) % mod;
+    b = (b * b) % mod;
+    exp = exp / BigInt(2);
+  }
+  return r;
+}
+// RSA PKCS#1 v1.5 con la llave pública que da Steam (para cifrar la contraseña).
+function ltRsaClave(clave, modHex, expHex) {
+  var data = ltUtf8(clave);
+  var k = modHex.length >> 1;
+  var relleno = k - 3 - data.length;
+  if (relleno < 8) throw kino.error('invalid_request', 'La contraseña es demasiado larga para cifrarla');
+  var hexMsg = '0002';
+  for (var i = 0; i < relleno; i++) {
+    var b = 0;
+    while (b < 1 || b > 255) b = 1 + Math.floor(Math.random() * 255);
+    hexMsg += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  hexMsg += '00';
+  for (var j = 0; j < data.length; j++) hexMsg += (data[j] < 16 ? '0' : '') + data[j].toString(16);
+  var c = ltModPow(BigInt('0x' + hexMsg), BigInt('0x' + expHex), BigInt('0x' + modHex));
+  var hexC = c.toString(16);
+  while (hexC.length < k * 2) hexC = '0' + hexC;
+  var bytes = [];
+  for (var q = 0; q < hexC.length; q += 2) bytes.push(parseInt(hexC.substr(q, 2), 16));
+  return ltBase64(bytes);
+}
+
+// ── Steam: entrada con usuario y contraseña ───────────────────────────────────
+async function ltSteamPassIniciar(u, c) {
+  var r0 = await kino.fetch('https://api.steampowered.com/IAuthenticationService/GetPasswordRsaPublicKey/v1/?account_name=' + encodeURIComponent(u), { timeoutMs: 12000, maxBytes: 200000 });
+  var j0 = await ltJson(r0, 'steam-rsa');
+  if (!j0.response || !j0.response.publickey_mod || !j0.response.publickey_exp) throw kino.error('unavailable', 'Steam no dio la llave pública');
+  var enc = ltRsaClave(c, String(j0.response.publickey_mod), String(j0.response.publickey_exp));
+  var r = await ltPost('https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaCredentials/v1/', null, {
+    account_name: u,
+    encrypted_password: enc,
+    encryption_timestamp: String(j0.response.timestamp),
+    remember_login: 'true',
+    platform_type: '3',
+    device_friendly_name: 'Kino TV',
+    donotcache: String(Date.now())
+  });
+  var j = await ltJson(r, 'steam-login');
+  var rp = j.response || {};
+  if (!rp.client_id) {
+    var err = rp.steamerrorcode || rp.errorcode || 0;
+    if (err) throw kino.error('unavailable', 'Steam rechazó el usuario o la clave (código ' + err + ')');
+    throw kino.error('unavailable', 'Steam no inició la sesión');
+  }
+  var tipos = (rp.allowed_confirmations || []).map(function (x) { return x && x.confirmation_type; });
+  var pend = { client_id: rp.client_id, steamid: String(rp.steamid || ''), request_id: rp.request_id, t: Date.now() };
+  if (tipos.indexOf(3) !== -1 || tipos.indexOf(4) !== -1) {
+    pend.tipo = tipos.indexOf(4) !== -1 ? 'app' : 'email';
+    pend.fase = 'codigo';
+    ltGuarda(LT_K_STEAM_GUARD, pend, 15 * 60 * 1000);
+    return 'codigo';
+  }
+  if (tipos.indexOf(5) !== -1 || tipos.indexOf(6) !== -1) {
+    pend.fase = 'confirmar';
+    ltGuarda(LT_K_STEAM_GUARD, pend, 15 * 60 * 1000);
+    return 'confirmar';
+  }
+  var ses = await ltSteamPassVotar(pend);
+  if (!ses) throw kino.error('unavailable', 'Steam no completó la sesión');
+  return 'ok';
+}
+// Un ciclo de encuesta del flujo por contraseña. Devuelve la sesión si ya está lista.
+async function ltSteamPassVotar(pend) {
+  try {
+    var r = await ltPost('https://api.steampowered.com/IAuthenticationService/PollAuthSessionStatus/v1/', null, { client_id: pend.client_id, request_id: pend.request_id });
+    if (!r.ok) return null;
+    var j = r.json();
+    var rp = j.response || {};
+    if (rp.access_token && rp.refresh_token) {
+      var ses = { a: rp.access_token, r: rp.refresh_token, s: String(rp.steamid || pend.steamid || ''), n: '', t: Date.now() };
+      ltGuarda(LT_K_SES + 'steam', ses);
+      ltBorra(LT_K_STEAM_GUARD);
+      return ses;
+    }
+    return null;
+  } catch (e) { return null; }
+}
+// Enviar el código de Steam Guard (correo: tipo 3, móvil Steam: tipo 4).
+async function ltSteamGuardCodigo(pend, codigo) {
+  var r = await ltPost('https://api.steampowered.com/IAuthenticationService/UpdateAuthSessionWithSteamGuardCode/v1/', null, {
+    client_id: pend.client_id,
+    steamid: pend.steamid,
+    code: String(codigo || '').trim().toUpperCase(),
+    code_type: pend.tipo === 'app' ? '4' : '3'
+  });
+  if (!r.ok) return { ok: false, codigo: r.status };
+  var ses = await ltSteamPassVotar(pend);
+  return { ok: !!ses };
+}
+
+// ── GOG: entrada con usuario y contraseña (con posible segundo paso) ──────────
+function ltGogTokenDe(html) {
+  var m = /name="_token"\s+value="([^"]+)"/.exec(html) || /value="([^"]+)"\s+name="_token"/.exec(html);
+  return m ? m[1] : '';
+}
+function ltGogAbs(url, base) {
+  if (url.indexOf('http') === 0) return url;
+  var m = /^https:\/\/[^/]+/.exec(base);
+  var raiz = m ? m[0] : 'https://login.gog.com';
+  return raiz + (url.charAt(0) === '/' ? '' : '/') + url;
+}
+async function ltPostManual(url, forma) {
+  return await kino.fetch(url, { method: 'POST', body: { form: forma }, redirect: 'manual', timeoutMs: 15000, maxBytes: 400000 });
+}
+// Sigue redirecciones (a mano) hasta un destino que traiga ?code=...
+async function ltGogSeguirHasta(dest) {
+  var url = dest;
+  for (var i = 0; i < 6; i++) {
+    if (/[?&]code=/.test(url)) return url;
+    var r = await kino.fetch(url, { redirect: 'manual', timeoutMs: 12000, maxBytes: 200000 });
+    if (r.status >= 300 && r.status < 400 && r.headers && r.headers.location) {
+      url = ltGogAbs(r.headers.location, url);
+      continue;
+    }
+    return (r.url && /[?&]code=/.test(r.url)) ? r.url : null;
+  }
+  return null;
+}
+async function ltGogPassIniciar(u, p) {
+  var r1 = await kino.fetch('https://auth.gog.com/auth?client_id=' + LT_GOG_CLIENT_ID + '&redirect_uri=' + encodeURIComponent(LT_GOG_REDIRECT) + '&response_type=code&layout=client2&fresh=1', { timeoutMs: 15000, maxBytes: 500000 });
+  var ya = r1.url && /[?&]code=([^&\s]+)/.exec(r1.url);
+  if (ya) { await ltGogCanjear(r1.url); return 'ok'; }
+  var token = ltGogTokenDe(r1.text());
+  if (!token) throw kino.error('unavailable', 'No encontré el formulario de GOG');
+  var r2 = await ltPostManual('https://login.gog.com/login_check', {
+    'login[username]': u,
+    'login[password]': p,
+    'login[remember_me]': 'on',
+    _token: token
+  });
+  var dest = '';
+  if (r2.status >= 300 && r2.status < 400 && r2.headers && r2.headers.location) dest = ltGogAbs(r2.headers.location, 'https://login.gog.com/login_check');
+  else if (r2.url && /[?&]code=/.test(r2.url)) dest = r2.url;
+  if (!dest) throw kino.error('unavailable', 'GOG rechazó el usuario o la clave');
+  if (dest.indexOf('two_step') !== -1) {
+    var r3 = await kino.fetch(dest, { timeoutMs: 15000, maxBytes: 500000 });
+    var token2 = ltGogTokenDe(r3.text());
+    if (!token2) throw kino.error('unavailable', 'No encontré el paso de seguridad de GOG');
+    ltGuarda(LT_K_GOG_LOGIN, { token: token2, t: Date.now() }, 15 * 60 * 1000);
+    return '2fa';
+  }
+  var codeUrl = await ltGogSeguirHasta(dest);
+  if (!codeUrl) throw kino.error('unavailable', 'GOG no devolvió el código final');
+  await ltGogCanjear(codeUrl);
+  return 'ok';
+}
+async function ltGogDosPasos(pend, codigo) {
+  var letras = String(codigo || '').replace(/\s+/g, '').split('');
+  if (!letras.length) throw kino.error('invalid_request', 'Escribe el código de seguridad');
+  var forma = { _token: pend.token };
+  for (var i = 0; i < letras.length; i++) forma['second_step_authentication[token][letter_' + (i + 1) + ']'] = letras[i];
+  var r = await ltPostManual('https://login.gog.com/two_step/two_step_check', forma);
+  var dest = '';
+  if (r.status >= 300 && r.status < 400 && r.headers && r.headers.location) dest = ltGogAbs(r.headers.location, 'https://login.gog.com/two_step/two_step_check');
+  if (!dest) throw kino.error('unavailable', 'GOG rechazó el código de seguridad');
+  var codeUrl = await ltGogSeguirHasta(dest);
+  if (!codeUrl) throw kino.error('unavailable', 'GOG no devolvió el código final');
+  await ltGogCanjear(codeUrl);
+  return 'ok';
 }
 
 // ── Catálogos de tiendas ──────────────────────────────────────────────────────
@@ -667,79 +870,160 @@ export async function search(query) {
   return salida.slice(0, 24);
 }
 
-// ── La pantalla Conectar ──────────────────────────────────────────────────────
+// ── La pantalla Conectar: una pestaña por fuente ──────────────────────────────
 function ltEstadoTexto(t) {
   var s = ltSesion(t);
   var nombre = { steam: 'Steam', epic: 'Epic Games', gog: 'GOG' }[t];
-  if (s) return nombre + ': conectado' + (s.n ? ' (' + s.n + ')' : '');
-  if (t === 'steam' && ltLee(LT_K_STEAM_QR)) return 'Steam: esperando que escanees el QR';
-  if (t === 'epic' && ltLee(LT_K_EPIC_QR)) return 'Epic: esperando el código ' + (ltLee(LT_K_EPIC_QR).user_code || '');
-  return nombre + ': sin conexión';
+  if (s) return 'Conectado' + (s.n ? ' como ' + s.n : '');
+  if (t === 'steam') {
+    var guard = ltLee(LT_K_STEAM_GUARD);
+    if (guard && guard.fase === 'codigo') return 'Esperando tu código de Steam Guard';
+    if (guard && guard.fase === 'confirmar') return 'Aprueba el ingreso desde tu app de Steam';
+    if (ltLee(LT_K_STEAM_QR)) return 'Esperando que escanees el QR';
+  }
+  if (t === 'epic' && ltLee(LT_K_EPIC_QR)) return 'Esperando el código ' + (ltLee(LT_K_EPIC_QR).user_code || '');
+  if (t === 'gog' && ltLee(LT_K_GOG_LOGIN)) return 'Esperando tu código de seguridad';
+  return 'Sin conexión';
 }
 
-function ltFilaCuenta(t) {
-  var etiqueta = { steam: 'Conectar Steam (QR)', epic: 'Conectar Epic (código)', gog: 'Iniciar sesión en GOG' }[t];
-  return {
-    type: 'Row', key: 'fila-' + t, children: [
-      { type: 'Text', key: 'txt-' + t, text: ltEstadoTexto(t), style: 'p' },
-      { type: 'ElevatedButton', key: 'btn-' + t, labelText: ltSesion(t) ? 'Refrescar' : etiqueta, onPressed: 'conectar-' + t }
-    ]
-  };
+function ltNombre(t) {
+  return { steam: 'Steam', epic: 'Epic Games', gog: 'GOG' }[t];
+}
+
+// La tarjeta de la cuenta: estado arriba, botones debajo, nada lado a lado.
+function ltTarjeta(t) {
+  var s = ltSesion(t);
+  var hijos = [
+    { type: 'Text', key: 'tt-' + t, text: ltNombre(t), style: 'h3' },
+    { type: 'Text', key: 'te-' + t, text: ltEstadoTexto(t), style: 'p' }
+  ];
+  if (s) {
+    hijos.push({ type: 'ElevatedButton', key: 'ref-' + t, labelText: 'Refrescar conexión', onPressed: 'refrescar-' + t });
+    hijos.push({ type: 'TextButton', key: 'salir-' + t, labelText: 'Salir de la cuenta', onPressed: 'salir-' + t });
+  } else if (t === 'steam') {
+    hijos.push({ type: 'ElevatedButton', key: 'qr-' + t, labelText: 'Conectar con QR (celular)', onPressed: 'conectar-steam' });
+    hijos.push({ type: 'Divider', key: 'd1-' + t });
+    hijos.push({ type: 'Text', key: 'tp-' + t, text: '…o entra con tu cuenta:', style: 'caption' });
+    hijos.push({
+      type: 'Form', key: 'form-' + t, onSubmitted: 'steam-login',
+      children: [
+        { type: 'TextField', key: 'usuario', labelText: 'Usuario' },
+        { type: 'TextField', key: 'clave', labelText: 'Contraseña', obscureText: true },
+        { type: 'ElevatedButton', key: 'ok-' + t, labelText: 'Entrar', submit: true }
+      ]
+    });
+  } else if (t === 'epic') {
+    hijos.push({ type: 'ElevatedButton', key: 'ep-' + t, labelText: 'Conectar con código', onPressed: 'conectar-epic' });
+    hijos.push({ type: 'Text', key: 'ce-' + t, text: 'Epic solo permite conectar desde su web: el código de dispositivo es la vía oficial.', style: 'caption' });
+  } else {
+    hijos.push({ type: 'ElevatedButton', key: 'gw-' + t, labelText: 'Entrar con el navegador', onPressed: 'conectar-gog' });
+    hijos.push({ type: 'Divider', key: 'd1-' + t });
+    hijos.push({ type: 'Text', key: 'tp-' + t, text: '…o entra con tu cuenta:', style: 'caption' });
+    hijos.push({
+      type: 'Form', key: 'form-' + t, onSubmitted: 'gog-login',
+      children: [
+        { type: 'TextField', key: 'usuario', labelText: 'Usuario o correo' },
+        { type: 'TextField', key: 'clave', labelText: 'Contraseña', obscureText: true },
+        { type: 'ElevatedButton', key: 'ok-' + t, labelText: 'Entrar', submit: true }
+      ]
+    });
+  }
+  return { type: 'Card', key: 'card-' + t, variant: 'outlined', children: [{ type: 'Column', children: hijos }] };
+}
+
+// Los flujos pendientes de la tienda (QR, código, guard, segundo paso).
+function ltPendientes(t) {
+  var hijos = [];
+  if (t === 'steam') {
+    var guard = ltLee(LT_K_STEAM_GUARD);
+    if (guard && guard.fase === 'codigo') {
+      hijos.push({ type: 'Card', key: 'pg-steam', variant: 'filled', children: [{ type: 'Column', children: [
+        { type: 'Text', key: 'pg-t', text: 'Código de Steam Guard', style: 'h3' },
+        { type: 'Text', key: 'pg-s', text: guard.tipo === 'app' ? 'Abre la app de Steam del celular y copia el código que muestra (Steam Guard).' : 'Revisa el correo de tu cuenta de Steam: te llegó un código.', style: 'p' },
+        { type: 'Form', key: 'pg-form', onSubmitted: 'steam-guard', children: [
+          { type: 'TextField', key: 'codigo', labelText: 'Código' },
+          { type: 'ElevatedButton', key: 'pg-ok', labelText: 'Confirmar código', submit: true }
+        ] }
+      ] }] });
+    }
+    var qr = ltLee(LT_K_STEAM_QR);
+    if (qr && qr.url) {
+      hijos.push({ type: 'Card', key: 'pq-steam', variant: 'filled', children: [{ type: 'Column', children: [
+        { type: 'Text', key: 'pq-t', text: 'Escanea con la app de Steam (celular):', style: 'h3' },
+        { type: 'QrImage', key: 'qr-steam', value: String(qr.url), expiresInMs: 15 * 60 * 1000, renewBeforeMs: 120000, onExpire: 'qrExpiro' },
+        { type: 'Text', key: 'pq-a', text: 'App de Steam ▸ toca el escudo o el menú ▸ Escanear código QR.', style: 'caption' }
+      ] }] });
+    }
+  }
+  if (t === 'epic') {
+    var pend = ltLee(LT_K_EPIC_QR);
+    if (pend && pend.user_code) {
+      hijos.push({ type: 'Card', key: 'pc-epic', variant: 'filled', children: [{ type: 'Column', children: [
+        { type: 'Text', key: 'pc-t', text: 'En www.epicgames.com/activate introduce:', style: 'h3' },
+        { type: 'Text', key: 'pc-c', text: pend.user_code, style: 'h1', bold: true },
+        { type: 'ElevatedButton', key: 'pc-abrir', labelText: 'Abrir epicgames.com/activate', onPressed: { go: { url: { href: String(pend.completa || pend.corta), title: 'Epic Games' } } } },
+        { type: 'Text', key: 'pc-a', text: 'Entra con tu cuenta de Epic y el código queda aprobado solo.', style: 'caption' }
+      ] }] });
+    }
+  }
+  if (t === 'gog') {
+    var gog = ltLee(LT_K_GOG_LOGIN);
+    if (gog && gog.token) {
+      hijos.push({ type: 'Card', key: 'p2-gog', variant: 'filled', children: [{ type: 'Column', children: [
+        { type: 'Text', key: 'p2-t', text: 'Código de seguridad de GOG', style: 'h3' },
+        { type: 'Text', key: 'p2-s', text: 'GOG pidió un código extra (correo o app de autenticación). Escríbelo para terminar.', style: 'p' },
+        { type: 'Form', key: 'p2-form', onSubmitted: 'gog-2fa', children: [
+          { type: 'TextField', key: 'codigo', labelText: 'Código de seguridad' },
+          { type: 'ElevatedButton', key: 'p2-ok', labelText: 'Confirmar código', submit: true }
+        ] }
+      ] }] });
+    }
+  }
+  return hijos;
+}
+
+// Pie común de cada pestaña.
+function ltPie() {
+  var hijos = [
+    { type: 'Divider', key: 'pd' },
+    { type: 'ElevatedButton', key: 'actualizar', labelText: 'Actualizar Inicio ahora', onPressed: 'actualizar' },
+    { type: 'Text', key: 'nota', text: 'Gratis de Epic y ofertas de Steam y GOG en tu Inicio. Las bibliotecas se refrescan cada 6 horas.', style: 'caption' }
+  ];
+  var diag = ltLee(LT_K_DIAG);
+  if (diag && diag.t) {
+    var min = Math.round((Date.now() - diag.t) / 60000);
+    var txt = min <= 0 ? 'Catálogos actualizados hace un momento.' : 'Catálogos actualizados hace ' + min + ' min.';
+    hijos.push({ type: 'Text', key: 'diag', text: txt, style: 'caption' });
+  }
+  return hijos;
 }
 
 export async function screen(ctx) {
   var ruta = (ctx && ctx.route && ctx.route.route) ? String(ctx.route.route) : '';
   if (ruta === 'detalle') return ltPantallaDetalle((ctx.route && ctx.route.args) || {});
-  return ltPantallaConectar();
+  return ltPantallaConectar(ctx);
 }
 
-function ltPantallaConectar() {
-  var hijos = [];
-  var qrSteam = ltLee(LT_K_STEAM_QR);
-  var pendEpic = ltLee(LT_K_EPIC_QR);
-
-  hijos.push({ type: 'Text', key: 'titulo', text: 'Tus cuentas', style: 'h2' });
-  hijos.push(ltFilaCuenta('steam'));
-  hijos.push(ltFilaCuenta('epic'));
-  hijos.push(ltFilaCuenta('gog'));
-  hijos.push({ type: 'Divider', key: 'div1' });
-
-  if (qrSteam && qrSteam.url) {
-    hijos.push({ type: 'Text', key: 'qr-t', text: 'Escanea con la app de Steam (celular):', style: 'h3' });
-    hijos.push({ type: 'QrImage', key: 'qr-steam', value: String(qrSteam.url), expiresInMs: 15 * 60 * 1000, renewBeforeMs: 120000, onExpire: 'qrExpiro' });
-    hijos.push({ type: 'Text', key: 'qr-ayuda', text: 'App de Steam ▸ toca el escudo o el menú ▸ Escanear código QR.', style: 'caption' });
-    hijos.push({ type: 'Divider', key: 'div2' });
+function ltPantallaConectar(ctx) {
+  var tab = (ctx && ctx.state && typeof ctx.state.tab === 'string') ? ctx.state.tab : '';
+  if (tab !== 'steam' && tab !== 'epic' && tab !== 'gog') {
+    tab = ltLee(LT_K_STEAM_QR) ? 'steam' : (ltLee(LT_K_EPIC_QR) ? 'epic' : 'steam');
   }
-
-  if (pendEpic && pendEpic.user_code) {
-    hijos.push({ type: 'Text', key: 'epic-t', text: 'En www.epicgames.com/activate introduce:', style: 'h3' });
-    hijos.push({ type: 'Text', key: 'epic-codigo', text: pendEpic.user_code, style: 'h1', bold: true });
-    hijos.push({
-      type: 'ElevatedButton', key: 'epic-abrir', labelText: 'Abrir epicgames.com/activate',
-      onPressed: { go: { url: { href: String(pendEpic.completa || pendEpic.corta), title: 'Epic Games' } } }
-    });
-    hijos.push({ type: 'Text', key: 'epic-ayuda', text: 'Entra con tu cuenta de Epic y el código queda aprobado solo.', style: 'caption' });
-    hijos.push({ type: 'Divider', key: 'div3' });
-  }
-
-  if (ltSesion('gog')) {
-    hijos.push({
-      type: 'TextButton', key: 'gog-relinq', labelText: 'Cómo cambiar de cuenta de GOG',
-      onPressed: 'ayuda-gog'
-    });
-  }
-
-  hijos.push({
-    type: 'ElevatedButton', key: 'actualizar', labelText: 'Actualizar Inicio ahora',
-    onPressed: 'actualizar'
-  });
-  hijos.push({ type: 'Text', key: 'nota', text: 'Gratis de Epic y ofertas de Steam y GOG en tu Inicio. Las bibliotecas se refrescan cada 6 horas.', style: 'caption' });
-
-  var diag = ltLee(LT_K_DIAG);
-  if (diag && diag.t) {
-    var min = Math.round((Date.now() - diag.t) / 60000);
-    hijos.push({ type: 'Text', key: 'diag', text: 'Último refresco de catálogos: hace ' + min + ' min (' + String(diag.fuentes || '') + ').', style: 'caption' });
-  }
+  var hijos = [
+    {
+      type: 'TabBar', key: 'tabs',
+      tabs: [
+        { value: 'steam', label: 'Steam' },
+        { value: 'epic', label: 'Epic' },
+        { value: 'gog', label: 'GOG' }
+      ],
+      value: tab,
+      onChanged: 'tab'
+    }
+  ];
+  hijos.push(ltTarjeta(tab));
+  hijos = hijos.concat(ltPendientes(tab));
+  hijos = hijos.concat(ltPie());
 
   var root = {
     type: 'Scaffold',
@@ -747,7 +1031,8 @@ function ltPantallaConectar() {
     body: { type: 'SingleChildScrollView', children: [{ type: 'Column', children: hijos }] }
   };
   // Timer de votación SOLO mientras hay un flujo pendiente.
-  if (qrSteam || pendEpic) {
+  var guard = ltLee(LT_K_STEAM_GUARD);
+  if (ltLee(LT_K_STEAM_QR) || ltLee(LT_K_EPIC_QR) || (guard && guard.fase === 'confirmar')) {
     root.every = { ms: 5000, event: 'votar' };
   }
   return root;
@@ -785,15 +1070,29 @@ export async function screenEvent(ev) {
     return null;
   }
 
+  // Cambio de pestaña (fuente): se recuerda en el estado de la pantalla.
+  if (nombre === 'tab') {
+    var nuevoTab = (ev.value !== undefined && ev.value !== null) ? String(ev.value) : (ev.arg ? String(ev.arg) : 'steam');
+    if (nuevoTab !== 'steam' && nuevoTab !== 'epic' && nuevoTab !== 'gog') nuevoTab = 'steam';
+    return { state: { tab: nuevoTab, r: Date.now() } };
+  }
+
   if (nombre === 'votar') {
     var cambio = null;
-    var qr = ltLee(LT_K_STEAM_QR);
-    if (qr) {
-      var ses = await ltSteamQrVotar(qr);
-      if (ses) {
-        ltGuarda(LT_K_SES + 'steam', ses);
-        ltBorra(LT_K_STEAM_QR);
-        cambio = 'Steam';
+    var guard = ltLee(LT_K_STEAM_GUARD);
+    if (guard && guard.fase === 'confirmar') {
+      var sesG = await ltSteamPassVotar(guard);
+      if (sesG) cambio = 'Steam';
+    }
+    if (!cambio) {
+      var qr = ltLee(LT_K_STEAM_QR);
+      if (qr) {
+        var ses = await ltSteamQrVotar(qr);
+        if (ses) {
+          ltGuarda(LT_K_SES + 'steam', ses);
+          ltBorra(LT_K_STEAM_QR);
+          cambio = 'Steam';
+        }
       }
     }
     if (!cambio) {
@@ -815,7 +1114,7 @@ export async function screenEvent(ev) {
 
   if (nombre === 'qrExpiro') {
     ltBorra(LT_K_STEAM_QR);
-    return { toast: 'El QR caducó: toca Conectar Steam para uno nuevo', state: { r: Date.now() } };
+    return { toast: 'El QR caducó: toca Conectar con QR para uno nuevo', state: { r: Date.now() } };
   }
 
   if (nombre === 'conectar-steam') {
@@ -824,6 +1123,37 @@ export async function screenEvent(ev) {
       return { toast: 'QR de Steam listo: escanéalo con la app del celular', state: { r: Date.now() } };
     } catch (e) {
       return { toast: 'No pude iniciar el QR de Steam', state: { r: Date.now() } };
+    }
+  }
+
+  // Entrada de Steam con usuario y contraseña.
+  if (nombre === 'steam-login') {
+    var v = (ev.value && typeof ev.value === 'object') ? ev.value : {};
+    var us = String(v.usuario || '').trim();
+    var cl = String(v.clave || '');
+    if (!us || !cl) return { toast: 'Escribe usuario y contraseña', state: { r: Date.now() } };
+    try {
+      var fase = await ltSteamPassIniciar(us, cl);
+      if (fase === 'codigo') return { toast: 'Steam pidió un código de Steam Guard: escríbelo abajo', state: { r: Date.now() } };
+      if (fase === 'confirmar') return { toast: 'Aprueba el ingreso desde tu app de Steam', state: { r: Date.now() } };
+      return { toast: '¡Steam conectado!', state: { r: Date.now() } };
+    } catch (e) {
+      var msj = e && e.userMessage ? e.userMessage : (e && e.code ? e.code : 'fallo');
+      return { toast: 'No pude entrar: ' + msj, state: { r: Date.now() } };
+    }
+  }
+
+  // El código de Steam Guard (correo o móvil).
+  if (nombre === 'steam-guard') {
+    var pendG = ltLee(LT_K_STEAM_GUARD);
+    if (!pendG) return { toast: 'No hay ningún código pendiente: entra de nuevo', state: { r: Date.now() } };
+    var vc = (ev.value && typeof ev.value === 'object') ? ev.value : {};
+    try {
+      var res = await ltSteamGuardCodigo(pendG, vc.codigo);
+      if (res.ok) return { toast: '¡Steam conectado!', state: { r: Date.now() } };
+      return { toast: 'Steam no aceptó el código: revisa y prueba otra vez', state: { r: Date.now() } };
+    } catch (e) {
+      return { toast: 'No pude validar el código: prueba otra vez', state: { r: Date.now() } };
     }
   }
 
@@ -843,11 +1173,53 @@ export async function screenEvent(ev) {
     };
   }
 
-  if (nombre === 'ayuda-gog') {
-    return {
-      toast: 'Para cambiar de cuenta: desconecta en Ajustes (borrar GOG) y vuelve a conectar',
-      state: { r: Date.now() }
-    };
+  // Entrada de GOG con usuario y contraseña.
+  if (nombre === 'gog-login') {
+    var vg = (ev.value && typeof ev.value === 'object') ? ev.value : {};
+    var ug = String(vg.usuario || '').trim();
+    var cg = String(vg.clave || '');
+    if (!ug || !cg) return { toast: 'Escribe usuario y contraseña', state: { r: Date.now() } };
+    try {
+      var faseG = await ltGogPassIniciar(ug, cg);
+      if (faseG === '2fa') return { toast: 'GOG pidió un código de seguridad: escríbelo abajo', state: { r: Date.now() } };
+      return { toast: '¡GOG conectado!', state: { r: Date.now() } };
+    } catch (e) {
+      var msjG = e && e.userMessage ? e.userMessage : (e && e.code ? e.code : 'fallo');
+      return { toast: 'No pude entrar: ' + msjG, state: { r: Date.now() } };
+    }
+  }
+
+  // El segundo paso de GOG (código de seguridad).
+  if (nombre === 'gog-2fa') {
+    var pendGog = ltLee(LT_K_GOG_LOGIN);
+    if (!pendGog) return { toast: 'No hay ningún código pendiente: entra de nuevo', state: { r: Date.now() } };
+    var v2 = (ev.value && typeof ev.value === 'object') ? ev.value : {};
+    try {
+      await ltGogDosPasos(pendGog, v2.codigo);
+      return { toast: '¡GOG conectado!', state: { r: Date.now() } };
+    } catch (e) {
+      var msj2 = e && e.userMessage ? e.userMessage : (e && e.code ? e.code : 'fallo');
+      return { toast: 'No pude validar el código: ' + msj2, state: { r: Date.now() } };
+    }
+  }
+
+  if (nombre === 'refrescar-steam' || nombre === 'refrescar-epic' || nombre === 'refrescar-gog') {
+    var t = nombre.split('-')[1];
+    var s = ltSesion(t);
+    if (!s) return { toast: 'No hay conexión que refrescar', state: { r: Date.now() } };
+    var nueva = await ltRefrescar(t, s);
+    if (nueva) return { toast: 'Conexión de ' + ltNombre(t) + ' al día', state: { r: Date.now() } };
+    ltBorra(LT_K_SES + t);
+    return { toast: 'La sesión de ' + ltNombre(t) + ' venció: conéctate de nuevo', state: { r: Date.now() } };
+  }
+
+  if (nombre === 'salir-steam' || nombre === 'salir-epic' || nombre === 'salir-gog') {
+    var ts = nombre.split('-')[1];
+    ltBorra(LT_K_SES + ts);
+    if (ts === 'steam') { ltBorra(LT_K_STEAM_QR); ltBorra(LT_K_STEAM_GUARD); }
+    if (ts === 'epic') ltBorra(LT_K_EPIC_QR);
+    if (ts === 'gog') ltBorra(LT_K_GOG_LOGIN);
+    return { toast: 'Saliste de ' + ltNombre(ts), state: { r: Date.now() } };
   }
 
   if (nombre === 'actualizar') {
@@ -862,7 +1234,6 @@ export async function screenEvent(ev) {
 
   return null;
 }
-
 // ── Ajustes ───────────────────────────────────────────────────────────────────
 export async function settingsStatus() {
   return {
@@ -923,3 +1294,4 @@ export async function job(ctx) {
   kino.log('launchtrack job listo:', notas.join(',') || 'nada vencido');
   return null;
 }
+
