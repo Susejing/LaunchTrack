@@ -33,26 +33,7 @@
     "schedule"
   ],
   "categories": [
-    {
-      "id": "steam-ofertas",
-      "title": "Ofertas de Steam",
-      "ref": "steam:ofertas"
-    },
-    {
-      "id": "steam-top",
-      "title": "Más vendidos en Steam",
-      "ref": "steam:top"
-    },
-    {
-      "id": "epic-gratis",
-      "title": "Gratis en Epic",
-      "ref": "epic:gratis"
-    },
-    {
-      "id": "gog-populares",
-      "title": "Popular en GOG",
-      "ref": "gog:populares"
-    }
+    "games"
   ],
   "screen": {
     "label": "LaunchTrack",
