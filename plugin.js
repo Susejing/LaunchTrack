@@ -1,28 +1,48 @@
 // LAUNCHTRACK — Steam · Epic Games · GOG dentro de Kino · por Susejing
-// v0.1.1 «LAS TRES PUERTAS» · GPL-3.0 © 2026 Susejing
+// v0.1.2 «EL ESCAPARATE» · GPL-3.0 © 2026 Susejing
 //
-// Tres tiendas, un solo lugar: conecta tus cuentas de Steam (QR o usuario y
-// contraseña), Epic Games (código de dispositivo) y GOG (navegador o usuario
-// y contraseña), mira tu biblioteca de cada una y sigue los catálogos de las
-// tiendas (ofertas, gratis de Epic, más vendidos, novedades y próximo GOG)
-// al estilo de la app de Steam de Android. Solo catálogo: no reproduce nada
-// (catalogOnly); cada tarjeta abre la ficha propia de LaunchTrack con el
-// enlace de su tienda.
+// EL ESCAPARATE: la pantalla ya no es solo la de conectar; su pestaña Inicio
+// muestra las ofertas de Steam, los más vendidos, las novedades, lo próximo,
+// el gratis de Epic y lo popular de GOG con pósters, al estilo de la app de
+// Steam. Cada pestaña de tienda muestra también sus filas debajo de la
+// cuenta. El botón «Actualizar Inicio ahora» llena el escaparate al instante
+// (la pantalla siempre lee la despensa, nunca la red).
 //
-// La pantalla Conectar tiene una pestaña por fuente: cada tienda guarda su
-// propio inicio de sesión y sus flujos pendientes, bien separados.
+// EL CÓDIGO QUE SÍ ES: en 0.1.1 el flujo de dispositivo pedía el código en
+// api.epicgames.dev, el servicio nuevo de EOS, que solo acepta clientes del
+// portal de desarrolladores y rechaza al cliente público del flujo de
+// consolas (fortniteIOSGameClient): de ahí el «No pude iniciar el código de
+// Epic». Ahora el flujo pasa por el servicio de cuentas documentado que ese
+// cliente sí puede usar (client_credentials → deviceAuthorization →
+// encuesta del device_code), con api.epicgames.dev como relevo si el
+// veterano falla. La biblioteca de Epic sigue al servicio del token.
+//
+// EL PARTE HONESTO: «Actualizar Inicio ahora» y el pie de la pantalla
+// reportan qué tienda respondió y cuál no (Steam OK · Epic fallo 403…), y la
+// despensa avisa en el Registro si un guardado no cupo.
+//
+// v0.1.1 «LAS TRES PUERTAS»: tres tiendas, un solo lugar: conecta tus cuentas
+// (Steam por QR o usuario y contraseña, Epic por código de dispositivo, GOG
+// por navegador o usuario y contraseña), mira tu biblioteca de cada una y
+// sigue los catálogos de las tiendas. Solo catálogo (catalogOnly): no
+// reproduce; cada ficha abre su tienda.
 //
 // El Inicio NUNCA espera la red: se alimenta de la despensa (kino.storage)
 // que dejan el botón «Actualizar» de la pantalla y el trabajo de fondo.
-// La pantalla Conectar sí habla con las tiendas, con correa de tiempo.
+// La pantalla sí habla con las tiendas, con correa de tiempo.
 // ── Constantes ────────────────────────────────────────────────────────────────
 var LT_ID = 'launchtrack';
-var LT_VERSION = '0.1.1';
+var LT_VERSION = '0.1.2';
 
 // Clientes públicos de las tiendas (constantes públicas de sus propios SDK).
 // Epic: cliente público del intercambio de dispositivo (api.epicgames.dev).
 // GOG: cliente público de Galaxy (documentado, el que usa la app de GOG).
 var LT_EPIC_BASIC = 'MzQ0NmNkNzI2OTRjNGE0NDg1ZDgxYjc3YWRiYjIxNDE6OTIwOWQ0YTVlMjVhNDU3ZmI5YjA3NDg5ZDMxM2I0MWE=';
+// El servicio de cuentas veterano (el documentado para el cliente público del
+// flujo de consolas: client_credentials → deviceAuthorization → device_code)
+// y el nuevo de api.epicgames.dev como relevo si el veterano falla.
+var LT_EPIC_VIEJO = 'https://account-public-service-prod.ol.epicgames.com/account/api/oauth';
+var LT_EPIC_NUEVO = 'https://api.epicgames.dev/epic/oauth/v2';
 var LT_GOG_CLIENT_ID = '46899977096215655';
 var LT_GOG_CLIENT_SECRET = '9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9';
 var LT_GOG_REDIRECT = 'https://embed.gog.com/on_login_success?';
@@ -48,7 +68,10 @@ function ltGuarda(clave, valor, ttlMs) {
   try {
     if (ttlMs) kino.storage.set(clave, JSON.stringify(valor), { ttlMs: ttlMs });
     else kino.storage.set(clave, JSON.stringify(valor));
-  } catch (e) { /* almacen lleno o cupo del job: se pierde esta ronda */ }
+  } catch (e) {
+    // El guardado falló (despensa llena, cupo del job…): que conste en el Registro.
+    kino.log('launchtrack: no pude guardar ' + clave + ' (' + (e && e.code ? e.code : 'fallo') + ', ' + JSON.stringify(valor).length + ' letras)');
+  }
 }
 function ltBorra(clave) {
   try { kino.storage.remove(clave); } catch (e) { }
@@ -132,12 +155,16 @@ async function ltRefrescar(t, s) {
       return null;
     }
     if (t === 'epic') {
-      var r2 = await ltPost('https://api.epicgames.dev/epic/oauth/v2/token', { Authorization: 'Basic ' + LT_EPIC_BASIC }, { grant_type: 'refresh_token', refresh_token: s.r, scope: 'basic_profile' });
+      var url2 = s.servicio === 'nuevo' ? LT_EPIC_NUEVO + '/token' : LT_EPIC_VIEJO + '/token';
+      var forma2 = s.servicio === 'nuevo'
+        ? { grant_type: 'refresh_token', refresh_token: s.r, scope: 'basic_profile' }
+        : { grant_type: 'refresh_token', refresh_token: s.r };
+      var r2 = await ltPost(url2, { Authorization: 'Basic ' + LT_EPIC_BASIC }, forma2);
       var j2 = await ltJson(r2, 'epic-refresh');
       if (j2.access_token) {
         s.a = j2.access_token;
         if (j2.refresh_token) s.r = j2.refresh_token;
-        if (j2.display_name) s.n = j2.display_name;
+        if (j2.display_name || j2.displayName) s.n = j2.display_name || j2.displayName;
         s.t = Date.now();
         ltGuarda(LT_K_SES + t, s);
         return s;
@@ -198,38 +225,68 @@ async function ltSteamQrVotar(pend) {
     var j = r.json();
     var rp = j.response || {};
     if (rp.access_token && rp.refresh_token) {
-      return { a: rp.access_token, r: rp.refresh_token, s: String(rp.steamid || ''), n: '', t: Date.now() };
+      return { a: rp.access_token, r: rp.refresh_token, s: String(rp.steamid || ''), n: String(rp.account_name || ''), t: Date.now() };
     }
     return null;
   } catch (e) { return null; }
 }
 
-// Epic: dispositivo nuevo (deviceAuthorization). El código se canjea en
-// www.epicgames.com/activate.
+// Epic: dispositivo nuevo. El cliente público del flujo de consolas vive en el
+// servicio de cuentas veterano: primero una sesión de cliente
+// (client_credentials), con ella el deviceAuthorization (prompt=login), y el
+// código se aprueba en epicgames.com/activate. Si el veterano no responde,
+// se intenta el servicio nuevo de api.epicgames.dev como relevo.
 async function ltEpicIniciar() {
-  var r = await ltPost('https://api.epicgames.dev/epic/oauth/v2/deviceAuthorization', { Authorization: 'Basic ' + LT_EPIC_BASIC }, { });
+  var detalle = '';
+  // 1) Servicio veterano: client_credentials → deviceAuthorization.
+  try {
+    var rc = await ltPost(LT_EPIC_VIEJO + '/token', { Authorization: 'Basic ' + LT_EPIC_BASIC }, { grant_type: 'client_credentials' });
+    var jc = await ltJson(rc, 'epic-cliente');
+    if (!jc.access_token) throw kino.error('unavailable', 'Epic no dio la sesión de cliente');
+    var rd = await ltPost(LT_EPIC_VIEJO + '/deviceAuthorization', { Authorization: 'Bearer ' + jc.access_token }, { prompt: 'login' });
+    var jd = await ltJson(rd, 'epic-device');
+    if (!jd.device_code || !jd.user_code) throw kino.error('unavailable', 'Epic no dio el código de dispositivo');
+    kino.log('launchtrack: epic deviceAuthorization por el servicio veterano');
+    return ltEpicGuardarPendiente(jd, 'viejo');
+  } catch (e1) {
+    detalle = (e1 && e1.userMessage ? e1.userMessage : (e1 && e1.code ? e1.code : 'fallo'));
+    kino.log('launchtrack: epic veterano falló (' + detalle + '), pruebo el nuevo');
+  }
+  // 2) Relevo: el servicio nuevo de EOS.
+  var r = await ltPost(LT_EPIC_NUEVO + '/deviceAuthorization', { Authorization: 'Basic ' + LT_EPIC_BASIC }, { });
   var j = await ltJson(r, 'epic-device');
-  if (!j.device_code || !j.user_code) throw kino.error('unavailable', 'Epic no dio el código de dispositivo');
-  ltGuarda(LT_K_EPIC_QR, {
+  if (!j.device_code || !j.user_code) throw kino.error('unavailable', 'Epic no dio el código de dispositivo (' + detalle + ')');
+  kino.log('launchtrack: epic deviceAuthorization por el servicio nuevo');
+  return ltEpicGuardarPendiente(j, 'nuevo');
+}
+
+function ltEpicGuardarPendiente(j, servicio) {
+  var pend = {
+    servicio: servicio,
     device_code: j.device_code,
     user_code: j.user_code,
     completa: j.verification_uri_complete || 'https://www.epicgames.com/activate',
     corta: j.verification_uri || 'https://www.epicgames.com/activate',
     intervalo: j.interval || 5,
     t: Date.now()
-  }, 15 * 60 * 1000);
+  };
+  ltGuarda(LT_K_EPIC_QR, pend, 15 * 60 * 1000);
   return j;
 }
 
-// Epic: un ciclo de encuesta del dispositivo.
+// Epic: un ciclo de encuesta del dispositivo, por el servicio que lo inició.
 async function ltEpicVotar(pend) {
   try {
-    var r = await ltPost('https://api.epicgames.dev/epic/oauth/v2/token', { Authorization: 'Basic ' + LT_EPIC_BASIC }, { grant_type: 'device_code', device_code: pend.device_code, scope: 'basic_profile' });
+    var url = pend.servicio === 'nuevo' ? LT_EPIC_NUEVO + '/token' : LT_EPIC_VIEJO + '/token';
+    var forma = pend.servicio === 'nuevo'
+      ? { grant_type: 'device_code', device_code: pend.device_code, scope: 'basic_profile' }
+      : { grant_type: 'device_code', device_code: pend.device_code };
+    var r = await ltPost(url, { Authorization: 'Basic ' + LT_EPIC_BASIC }, forma);
     var j = r.json();
     if (j.access_token && j.refresh_token) {
-      return { a: j.access_token, r: j.refresh_token, s: String(j.account_id || ''), n: j.display_name || '', t: Date.now() };
+      return { a: j.access_token, r: j.refresh_token, s: String(j.account_id || ''), n: j.display_name || j.displayName || '', servicio: pend.servicio || 'viejo', t: Date.now() };
     }
-    if (j.errorCode === 'expired_token' || j.error === 'expired_token') ltBorra(LT_K_EPIC_QR);
+    if (j.errorCode === 'expired_token' || j.error === 'expired_token' || (j.errorCode && String(j.errorCode).indexOf('not_found') !== -1)) ltBorra(LT_K_EPIC_QR);
     return null;
   } catch (e) { return null; }
 }
@@ -367,7 +424,7 @@ async function ltSteamPassVotar(pend) {
     var j = r.json();
     var rp = j.response || {};
     if (rp.access_token && rp.refresh_token) {
-      var ses = { a: rp.access_token, r: rp.refresh_token, s: String(rp.steamid || pend.steamid || ''), n: '', t: Date.now() };
+      var ses = { a: rp.access_token, r: rp.refresh_token, s: String(rp.steamid || pend.steamid || ''), n: String(rp.account_name || ''), t: Date.now() };
       ltGuarda(LT_K_SES + 'steam', ses);
       ltBorra(LT_K_STEAM_GUARD);
       return ses;
@@ -508,8 +565,7 @@ async function ltEpicGratis() {
   var cc = ltCC();
   var salida = { ahora: [], proximo: [] };
   var r = await kino.fetch('https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=es&country=' + cc + '&allowCountries=' + cc, { timeoutMs: 12000, maxBytes: 1500000 });
-  if (!r.ok) return salida;
-  var j = r.json();
+  var j = await ltJson(r, 'epic-gratis');
   var els = (j && j.data && j.data.Catalog && j.data.Catalog.searchStore && j.data.Catalog.searchStore.elements) ? j.data.Catalog.searchStore.elements : [];
   var hoy = Date.now();
   for (var i = 0; i < els.length; i++) {
@@ -531,6 +587,25 @@ async function ltEpicGratis() {
 }
 
 // Steam: destacados de la tienda (ofertas, más vendidos, novedades, próximos).
+// Miles con punto (13123500 centavos → COL$131.235), como los lee la app.
+function ltMiles(n) {
+  var t = String(Math.round(n));
+  var out = '';
+  while (t.length > 3) {
+    out = '.' + t.slice(-3) + out;
+    t = t.slice(0, -3);
+  }
+  return t + out;
+}
+function ltPrecioSteam(it) {
+  if (it.price && it.price.final_formatted) return String(it.price.final_formatted);
+  if (it.final_price === undefined || it.final_price === null) return '';
+  var val = Number(it.final_price);
+  if (isNaN(val)) return '';
+  if (val === 0) return 'Gratis';
+  var sim = { COP: 'COL$', USD: 'US$', EUR: '€', MXN: 'MX$', ARS: 'AR$', CLP: 'CLP$' }[String(it.currency || '').toUpperCase()] || '$';
+  return sim + ltMiles(val / 100);
+}
 function ltSteamLista(b) {
   var salida = [];
   if (!b || !b.items) return salida;
@@ -538,10 +613,11 @@ function ltSteamLista(b) {
     var it = b.items[i];
     var ins = [];
     if (it.discount_percent && it.discount_percent > 0) ins.push('-' + it.discount_percent + '%');
-    if (it.price && it.price.final_formatted) ins.push(it.price.final_formatted);
+    var precio = ltPrecioSteam(it);
+    if (precio) ins.push(precio);
     salida.push(ltItem({
       src: 'steam', id: it.id, titulo: it.name || ('App ' + it.id),
-      poster: it.header_image || it.large_capsule_image || undefined,
+      poster: it.header_image || it.large_capsule_image || it.small_capsule_image || undefined,
       insignias: ins,
       url: 'https://store.steampowered.com/app/' + it.id
     }));
@@ -675,7 +751,12 @@ async function ltGogBusqueda(term) {
 
 // ── Bibliotecas ───────────────────────────────────────────────────────────────
 async function ltSteamBiblioteca(s) {
-  var r = await kino.fetch('https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?access_token=' + encodeURIComponent(s.a) + '&steamid=' + s.s + '&include_appinfo=true&count=200', { timeoutMs: 15000, maxBytes: 2000000 });
+  if (!s.s) {
+    // Sin steamid la biblioteca no se puede pedir: honesto y visible, no mudo.
+    kino.log('launchtrack: biblioteca de Steam sin steamid en la sesión');
+    throw kino.error('unavailable', 'La sesión de Steam no trajo tu steamid');
+  }
+  var r = await kino.fetch('https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?access_token=' + encodeURIComponent(s.a) + '&steamid=' + s.s + '&include_appinfo=true&include_played_free_games=1&count=200', { timeoutMs: 15000, maxBytes: 2000000 });
   var j = await ltJson(r, 'steam-lib');
   var juegos = (j.response && j.response.games) ? j.response.games : [];
   var salida = [];
@@ -691,17 +772,21 @@ async function ltSteamBiblioteca(s) {
   return salida;
 }
 async function ltEpicBiblioteca(s) {
-  var r = await kino.fetch('https://api.epicgames.dev/epic/entitlements/account/' + s.s + '/entitlements?start=0&count=500', { headers: { Authorization: 'Bearer ' + s.a }, timeoutMs: 15000, maxBytes: 2000000 });
+  // El veterano sirve los derechos desde su propio servicio; el nuevo, desde EOS.
+  var url = s.servicio === 'nuevo'
+    ? 'https://api.epicgames.dev/epic/entitlements/account/' + s.s + '/entitlements?start=0&count=500'
+    : 'https://entitlement-public-service-prod03.ol.epicgames.com/entitlement/api/account/' + s.s + '/entitlements?start=0&count=500';
+  var r = await kino.fetch(url, { headers: { Authorization: 'Bearer ' + s.a }, timeoutMs: 15000, maxBytes: 2000000 });
   var j = await ltJson(r, 'epic-lib');
   var lista = Array.isArray(j) ? j : (j.elements || []);
   var vistos = {};
   var salida = [];
   for (var i = 0; i < lista.length && salida.length < 40; i++) {
     var e = lista[i];
-    var cid = e.catalogItemId;
+    var cid = e.catalogItemId || e.itemId;
     if (!cid || vistos[cid]) continue;
     vistos[cid] = true;
-    var nombre = String(e.entitlementName || cid).replace(/Entitlement$/i, '').replace(/Prototype$/i, '');
+    var nombre = String(e.entitlementName || e.entitleName || cid).replace(/Entitlement$/i, '').replace(/Prototype$/i, '');
     salida.push(ltItem({ src: 'epic', id: cid, titulo: nombre || cid }));
   }
   return salida;
@@ -745,8 +830,31 @@ async function ltRefrescarCatalogos() {
   if (rondas[2].status === 'fulfilled' && rondas[2].value) {
     out.gogPop = rondas[2].value.items;
   }
+  // Parte honesto: qué tienda respondió y con qué estado.
+  var nombres = ['epic', 'steam', 'gog'];
+  var fuentes = [];
+  for (var i = 0; i < 3; i++) {
+    var estado = rondas[i].status === 'fulfilled' ? 'ok' : 'fallo';
+    if (estado === 'fallo') {
+      var cod = rondas[i].reason && rondas[i].reason.userMessage ? rondas[i].reason.userMessage : (rondas[i].reason && rondas[i].reason.code ? rondas[i].reason.code : 'error');
+      var m = /\((\d+)\)/.exec(String(cod));
+      fuentes.push(nombres[i] + ':' + (m ? m[1] : 'sin respuesta'));
+      kino.log('launchtrack: catálogo de ' + nombres[i] + ' falló (' + cod + ')');
+    } else {
+      fuentes.push(nombres[i] + ':ok');
+    }
+  }
+  // Si la despensa no cupiera, recorta filas antes de guardar (mejor menos tarjetas que ninguna).
+  var texto = JSON.stringify(out);
+  if (texto.length > 150000) {
+    kino.log('launchtrack: catálogos grandes (' + texto.length + ' letras), recorto filas');
+    var claves = ['steamOfertas', 'steamTop', 'steamNuevos', 'steamProx', 'gogPop', 'epicGratis', 'epicProximo'];
+    for (var c = 0; c < claves.length; c++) {
+      if (out[claves[c]] && out[claves[c]].length) out[claves[c]] = out[claves[c]].slice(0, 10);
+    }
+  }
   ltGuarda(LT_K_RAILS, out, 2 * 3600 * 1000);
-  ltGuarda(LT_K_DIAG, { t: Date.now(), ms: Date.now() - t0, fuentes: [rondas[0].status, rondas[1].status, rondas[2].status].join(',') });
+  ltGuarda(LT_K_DIAG, { t: Date.now(), ms: Date.now() - t0, fuentes: fuentes.join(','), letras: JSON.stringify(out).length });
   return out;
 }
 
@@ -764,6 +872,24 @@ async function ltRefrescarBibliotecas() {
   if (rondas[0].status === 'fulfilled' && rondas[0].value) out.steam = rondas[0].value;
   if (rondas[1].status === 'fulfilled' && rondas[1].value) out.epic = rondas[1].value;
   if (rondas[2].status === 'fulfilled' && rondas[2].value) out.gog = rondas[2].value;
+  // Telemetría honesta: qué biblioteca respondió y cuál no (— cuando no hay conexión).
+  var libs = ['steam', 'epic', 'gog'];
+  for (var i = 0; i < 3; i++) {
+    if (i === 0 && !sSteam) { continue; }
+    if (i === 1 && !sEpic) { continue; }
+    if (i === 2 && !sGog) { continue; }
+    if (rondas[i].status !== 'fulfilled') {
+      var codL = rondas[i].reason && rondas[i].reason.userMessage ? rondas[i].reason.userMessage : (rondas[i].reason && rondas[i].reason.code ? rondas[i].reason.code : 'error');
+      kino.log('launchtrack: biblioteca de ' + libs[i] + ' falló (' + codL + ')');
+    }
+  }
+  var textoLib = JSON.stringify(out);
+  if (textoLib.length > 120000) {
+    kino.log('launchtrack: bibliotecas grandes (' + textoLib.length + ' letras), recorto');
+    if (out.steam && out.steam.length > 80) out.steam = out.steam.slice(0, 80);
+    if (out.epic && out.epic.length > 40) out.epic = out.epic.slice(0, 40);
+    if (out.gog && out.gog.length > 60) out.gog = out.gog.slice(0, 60);
+  }
   ltGuarda(LT_K_LIB, out, 6 * 3600 * 1000);
   return out;
 }
@@ -783,12 +909,6 @@ export async function home() {
   var lib = ltLee(LT_K_LIB);
   var filas = [];
   if (rails) {
-    if (ltAjusteOn('gratisEpic') && rails.epicGratis && rails.epicGratis.length) {
-      filas.push(ltFila('epic-gratis', 'Gratis en Epic', rails.epicGratis, 'epic:gratis'));
-    }
-    if (rails.epicProximo && rails.epicProximo.length) {
-      filas.push(ltFila('epic-proximo', 'Próximamente gratis en Epic', rails.epicProximo, 'epic:gratis'));
-    }
     if (rails.steamOfertas && rails.steamOfertas.length) {
       filas.push(ltFila('steam-ofertas', 'Ofertas de Steam', rails.steamOfertas, 'steam:ofertas'));
     }
@@ -800,6 +920,12 @@ export async function home() {
     }
     if (rails.steamProx && rails.steamProx.length) {
       filas.push(ltFila('steam-prox', 'Próximamente en Steam', rails.steamProx, 'steam:prox'));
+    }
+    if (ltAjusteOn('gratisEpic') && rails.epicGratis && rails.epicGratis.length) {
+      filas.push(ltFila('epic-gratis', 'Gratis en Epic', rails.epicGratis, 'epic:gratis'));
+    }
+    if (rails.epicProximo && rails.epicProximo.length) {
+      filas.push(ltFila('epic-proximo', 'Próximamente gratis en Epic', rails.epicProximo, 'epic:gratis'));
     }
     if (rails.gogPop && rails.gogPop.length) {
       filas.push(ltFila('gog-pop', 'Popular en GOG', rails.gogPop, 'gog:populares'));
@@ -983,19 +1109,68 @@ function ltPendientes(t) {
 }
 
 // Pie común de cada pestaña.
+// El parte de los catálogos en texto corto: «Steam OK · Epic fallo 403 · GOG OK».
+function ltParteCorto(fuentes) {
+  var pares = { epic: 'Epic', steam: 'Steam', gog: 'GOG' };
+  var salida = [];
+  if (fuentes && fuentes.split) {
+    var partes = fuentes.split(',');
+    for (var i = 0; i < partes.length; i++) {
+      var duo = partes[i].split(':');
+      var nombre = pares[duo[0]] || duo[0];
+      salida.push(duo[1] === 'ok' ? nombre + ' OK' : nombre + ' fallo ' + (duo[1] || '?'));
+    }
+  }
+  return salida.join(' · ');
+}
 function ltPie() {
   var hijos = [
     { type: 'Divider', key: 'pd' },
     { type: 'ElevatedButton', key: 'actualizar', labelText: 'Actualizar Inicio ahora', onPressed: 'actualizar' },
-    { type: 'Text', key: 'nota', text: 'Gratis de Epic y ofertas de Steam y GOG en tu Inicio. Las bibliotecas se refrescan cada 6 horas.', style: 'caption' }
+    { type: 'Text', key: 'nota', text: 'Gratis de Epic y ofertas de Steam y GOG en el Inicio. Las bibliotecas se refrescan cada 6 horas.', style: 'caption' }
   ];
   var diag = ltLee(LT_K_DIAG);
   if (diag && diag.t) {
     var min = Math.round((Date.now() - diag.t) / 60000);
-    var txt = min <= 0 ? 'Catálogos actualizados hace un momento.' : 'Catálogos actualizados hace ' + min + ' min.';
-    hijos.push({ type: 'Text', key: 'diag', text: txt, style: 'caption' });
+    var txt = min <= 0 ? 'Catálogos hace un momento' : 'Catálogos hace ' + min + ' min';
+    var parte = ltParteCorto(diag.fuentes);
+    if (parte) txt += ' · ' + parte;
+    hijos.push({ type: 'Text', key: 'diag', text: txt + '.', style: 'caption' });
   }
   return hijos;
+}
+
+// ── El escaparate: filas de la despensa como titleRail, por tienda o todas ──
+function ltRail(id, titulo, items, ref) {
+  var fila = { type: 'titleRail', key: 'rail-' + id, title: titulo, items: (items || []).slice(0, 14) };
+  if (ref) fila.ref = ref;
+  return fila;
+}
+function ltVitrina(tab) {
+  var rails = ltLee(LT_K_RAILS);
+  var lib = ltLee(LT_K_LIB);
+  var filas = [];
+  function tiene(lista) { return lista && lista.length; }
+  var verGratis = ltAjusteOn('gratisEpic');
+  if ((tab === 'inicio' || tab === 'steam') && rails) {
+    if (tiene(rails.steamOfertas)) filas.push(ltRail('steam-ofertas', 'Ofertas de Steam', rails.steamOfertas, 'steam:ofertas'));
+    if (tiene(rails.steamTop)) filas.push(ltRail('steam-top', 'Más vendidos en Steam', rails.steamTop, 'steam:top'));
+    if (tiene(rails.steamNuevos)) filas.push(ltRail('steam-nuevos', 'Novedades de Steam', rails.steamNuevos, 'steam:nuevos'));
+    if (tiene(rails.steamProx)) filas.push(ltRail('steam-prox', 'Próximamente en Steam', rails.steamProx, 'steam:prox'));
+  }
+  if ((tab === 'inicio' || tab === 'epic') && rails) {
+    if (verGratis && tiene(rails.epicGratis)) filas.push(ltRail('epic-gratis', 'Gratis en Epic', rails.epicGratis, 'epic:gratis'));
+    if (tiene(rails.epicProximo)) filas.push(ltRail('epic-proximo', 'Próximamente gratis en Epic', rails.epicProximo, 'epic:gratis'));
+  }
+  if ((tab === 'inicio' || tab === 'gog') && rails && tiene(rails.gogPop)) {
+    filas.push(ltRail('gog-pop', 'Popular en GOG', rails.gogPop, 'gog:populares'));
+  }
+  if (lib) {
+    if ((tab === 'inicio' || tab === 'steam') && tiene(lib.steam)) filas.push(ltRail('lib-steam', 'Tu biblioteca de Steam', lib.steam, 'lib:steam'));
+    if ((tab === 'inicio' || tab === 'epic') && tiene(lib.epic)) filas.push(ltRail('lib-epic', 'Tu biblioteca de Epic', lib.epic, 'lib:epic'));
+    if ((tab === 'inicio' || tab === 'gog') && tiene(lib.gog)) filas.push(ltRail('lib-gog', 'Tu biblioteca de GOG', lib.gog, 'lib:gog'));
+  }
+  return filas;
 }
 
 export async function screen(ctx) {
@@ -1006,13 +1181,16 @@ export async function screen(ctx) {
 
 function ltPantallaConectar(ctx) {
   var tab = (ctx && ctx.state && typeof ctx.state.tab === 'string') ? ctx.state.tab : '';
-  if (tab !== 'steam' && tab !== 'epic' && tab !== 'gog') {
-    tab = ltLee(LT_K_STEAM_QR) ? 'steam' : (ltLee(LT_K_EPIC_QR) ? 'epic' : 'steam');
+  if (tab !== 'inicio' && tab !== 'steam' && tab !== 'epic' && tab !== 'gog') {
+    // Inicio por defecto; un flujo pendiente lleva a su pestaña para verse.
+    var guard0 = ltLee(LT_K_STEAM_GUARD);
+    tab = (guard0 || ltLee(LT_K_STEAM_QR)) ? 'steam' : (ltLee(LT_K_EPIC_QR) ? 'epic' : (ltLee(LT_K_GOG_LOGIN) ? 'gog' : 'inicio'));
   }
   var hijos = [
     {
       type: 'TabBar', key: 'tabs',
       tabs: [
+        { value: 'inicio', label: 'Inicio' },
         { value: 'steam', label: 'Steam' },
         { value: 'epic', label: 'Epic' },
         { value: 'gog', label: 'GOG' }
@@ -1021,13 +1199,25 @@ function ltPantallaConectar(ctx) {
       onChanged: 'tab'
     }
   ];
-  hijos.push(ltTarjeta(tab));
-  hijos = hijos.concat(ltPendientes(tab));
+  // El escaparate: filas con pósters de la despensa, arriba de todo.
+  hijos = hijos.concat(ltVitrina(tab));
+  if (tab === 'inicio') {
+    // Si la despensa está vacía, el botón de actualizar con su banda de guía.
+    if (!ltVitrina('inicio').length) {
+      hijos.push({ type: 'Card', key: 'vacia', variant: 'outlined', children: [{ type: 'Column', children: [
+        { type: 'Text', key: 'vacia-t', text: 'El escaparate está vacío', style: 'h3' },
+        { type: 'Text', key: 'vacia-s', text: 'Toca «Actualizar Inicio ahora» (abajo) para traer las ofertas de Steam, los gratis de Epic y lo popular de GOG. Conecta cada tienda en su pestaña para ver también tu biblioteca.', style: 'p' }
+      ] }] });
+    }
+  } else {
+    hijos.push(ltTarjeta(tab));
+    hijos = hijos.concat(ltPendientes(tab));
+  }
   hijos = hijos.concat(ltPie());
 
   var root = {
     type: 'Scaffold',
-    appBar: { title: 'LaunchTrack' },
+    appBar: { type: 'AppBar', title: 'LaunchTrack' },
     body: { type: 'SingleChildScrollView', children: [{ type: 'Column', children: hijos }] }
   };
   // Timer de votación SOLO mientras hay un flujo pendiente.
@@ -1053,7 +1243,7 @@ function ltPantallaDetalle(args) {
   }
   return {
     type: 'Scaffold',
-    appBar: { title: 'Ficha' },
+    appBar: { type: 'AppBar', title: 'Ficha' },
     body: { type: 'SingleChildScrollView', children: [{ type: 'Column', children: hijos }] }
   };
 }
@@ -1072,8 +1262,8 @@ export async function screenEvent(ev) {
 
   // Cambio de pestaña (fuente): se recuerda en el estado de la pantalla.
   if (nombre === 'tab') {
-    var nuevoTab = (ev.value !== undefined && ev.value !== null) ? String(ev.value) : (ev.arg ? String(ev.arg) : 'steam');
-    if (nuevoTab !== 'steam' && nuevoTab !== 'epic' && nuevoTab !== 'gog') nuevoTab = 'steam';
+    var nuevoTab = (ev.value !== undefined && ev.value !== null) ? String(ev.value) : (ev.arg ? String(ev.arg) : 'inicio');
+    if (nuevoTab !== 'inicio' && nuevoTab !== 'steam' && nuevoTab !== 'epic' && nuevoTab !== 'gog') nuevoTab = 'inicio';
     return { state: { tab: nuevoTab, r: Date.now() } };
   }
 
@@ -1162,7 +1352,9 @@ export async function screenEvent(ev) {
       var p = await ltEpicIniciar();
       return { toast: 'Código ' + p.user_code + ': ponlo en epicgames.com/activate', state: { r: Date.now() } };
     } catch (e) {
-      return { toast: 'No pude iniciar el código de Epic', state: { r: Date.now() } };
+      var msjE = e && e.userMessage ? e.userMessage : (e && e.code ? e.code : 'fallo');
+      kino.log('launchtrack: iniciar Epic falló (' + msjE + ')');
+      return { toast: 'No pude iniciar el código de Epic (' + msjE + ')', state: { r: Date.now() } };
     }
   }
 
@@ -1226,9 +1418,14 @@ export async function screenEvent(ev) {
     try {
       await ltRefrescarCatalogos();
       await ltRefrescarBibliotecas();
-      return { toast: 'Inicio al día: catálogos y bibliotecas frescos', state: { r: Date.now() } };
+      var diag = ltLee(LT_K_DIAG);
+      var parte = diag ? ltParteCorto(diag.fuentes) : '';
+      var toast = 'Inicio al día: catálogos y bibliotecas frescos';
+      if (parte && parte.indexOf('fallo') !== -1) toast = 'Refrescado, pero: ' + parte;
+      return { toast: toast, state: { r: Date.now() } };
     } catch (e) {
-      return { toast: 'Algo falló al refrescar; prueba otra vez', state: { r: Date.now() } };
+      kino.log('launchtrack: actualizar falló (' + (e && e.userMessage ? e.userMessage : (e && e.code ? e.code : 'fallo')) + ')');
+      return { toast: 'Algo falló al refrescar; mira el Registro y prueba otra vez', state: { r: Date.now() } };
     }
   }
 
@@ -1257,7 +1454,9 @@ export async function action(clave) {
       var p = await ltEpicIniciar();
       return { message: 'Código ' + p.user_code + ': entra en www.epicgames.com/activate (o toca Conectar Epic en la pantalla de LaunchTrack) y ponlo ahí.' };
     } catch (e) {
-      return { message: 'No pude iniciar el código de Epic (' + (e && e.code ? e.code : 'fallo') + '). Prueba otra vez.' };
+      var msjEA = e && e.userMessage ? e.userMessage : (e && e.code ? e.code : 'fallo');
+      kino.log('launchtrack: epicAccion falló (' + msjEA + ')');
+      return { message: 'No pude iniciar el código de Epic (' + msjEA + '). Prueba otra vez desde la pantalla de LaunchTrack.' };
     }
   }
   if (clave === 'gogAccion') {

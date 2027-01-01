@@ -1,11 +1,11 @@
 {
   "id": "launchtrack",
   "name": "LaunchTrack · Steam, Epic y GOG",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "apiVersion": 14,
   "entry": "plugin.js",
   "color": "#10B981",
-  "description": "Tus tiendas de PC en Kino: conecta Steam (QR), Epic Games (código) y GOG (enlace de Galaxy), mira tu biblioteca de las tres y sigue ofertas, los gratis de Epic, más vendidos y novedades. Solo catálogo: no reproduce; cada ficha abre el enlace de su tienda.",
+  "description": "Tus tiendas de PC en Kino: conecta Steam (QR), Epic Games (código) y GOG (enlace o clave), y mira el escaparate con ofertas de Steam, más vendidos, novedades, los gratis de Epic y lo popular de GOG, más tu biblioteca de las tres. Solo catálogo: no reproduce; cada ficha abre el enlace de su tienda.",
   "catalogOnly": true,
   "hosts": [
     "store.steampowered.com",
@@ -24,7 +24,9 @@
     "www.gog.com",
     "images.gog.com",
     "www.epicgames.com",
-    "login.gog.com"
+    "login.gog.com",
+    "account-public-service-prod.ol.epicgames.com",
+    "entitlement-public-service-prod03.ol.epicgames.com"
   ],
   "capabilities": [
     "home",
@@ -161,6 +163,6 @@
   ],
   "signature": {
     "authorKey": "be399eb52081ebfee672d8dc768ee2ddb3c141a0fd55f8238c8c2290add57e7a",
-    "value": "0804875025207d051cfae8a8699a61ee995badcb7d40285922572aee695ade36946284c60d7ac144385d111a5d549f3b1b952fc90631fef65ee8df77a0940409"
+    "value": "855616b682f41a385d60e9927da03611bd9d16dca9ef9e933f60caf44bb7c94a1cfd6f59b900deaff438185ac0927d5efd526f98dfc28072ab356ffa9e769608"
   }
 }
